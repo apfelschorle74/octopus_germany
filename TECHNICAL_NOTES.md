@@ -1,26 +1,38 @@
 # Octopus Germany Integration - Technical Documentation
 
+Current user-facing references are [README.md](README.md), [Actions and Services](docs/ACTIONS_AND_SERVICES.md), and [Electricity Cost Report](docs/COST_REPORT.md). This file is maintainer-oriented; public service behavior belongs in those pages.
+
 ## Architecture Overview
 
 ### Core Components
-- **Main Coordinator**: Central data coordinator using `DataUpdateCoordinator` with shared token management
-- **API Client** (`octopus_germany.py`): Handles GraphQL authentication, token refresh, and all API calls
-- **Platforms**: binary_sensor, sensor, switch - all sharing the main coordinator
-- **Token Management**: Automatic refresh with 59-minute intervals, robust error handling
+- **Base Coordinator**: Account, tariff, meter and optional grid-fee data using `DataUpdateCoordinator`
+- **Intelligent Coordinator**: Optional device and dispatch polling for eligible accounts
+- **API Client** (`octopus_germany.py` plus `api/` mixins): Handles GraphQL authentication, token refresh, and endpoint-specific API calls
+- **Platforms**: binary_sensor, sensor and switch consume the shared coordinator data
+- **Token Management**: Automatic refresh with 50-minute intervals, robust error handling
 
 ### Key Implementation Details
 
+#### GraphQL Endpoints and Schemas
+
+- **Kraken API**: `https://api.oeg-kraken.energy/v1/graphql/`
+   - Schema snapshot: `custom_components/octopus_germany/oeg_graphql_schema.yaml`
+- **OE Backend API**: `https://api.backend.octopusenergy.de/v1/graphql/`
+   - Used for `variableGridFees` and authenticated with the shared Kraken token
+   - Schema snapshot: `custom_components/octopus_germany/oe_backend_graphql_schema.json`
+- The customer portal proxies these endpoints through separate same-origin routes. Integration code calls the upstream APIs directly and never forwards browser cookies.
+
 #### Token Management & Authentication
 - **Shared Token Strategy**: All platforms use `hass.data[DOMAIN][entry.entry_id]["coordinator"]`
-- **Auto-Refresh**: Background task refreshes tokens every 59 minutes
-- **Error Handling**: 5 retry attempts with exponential backoff on login failures
-- **GraphQL Client**: Centralized `_get_graphql_client()` method for consistent authentication
+- **Auto-Refresh**: Background task refreshes tokens every 50 minutes
+- **Error Handling**: Authentication and scheduled refresh paths handle transient failures; do not assume a fixed retry count across endpoints.
+- **GraphQL Clients**: `_get_graphql_client()` for Kraken and `_get_oe_backend_graphql_client()` for OE backend operations, both using shared authentication
 
 #### Data Flow Architecture
 ```
 API Client (octopus_germany.py)
     ↓ (GraphQL + Token Management)
-Main Coordinator (DataUpdateCoordinator)
+Base Coordinator + optional Intelligent Coordinator
     ↓ (Shared Data)
 ├── Binary Sensor (intelligent dispatching)
 ├── Sensors (price, balance, meter readings, device status)
@@ -35,13 +47,13 @@ Main Coordinator (DataUpdateCoordinator)
    data = hass.data[DOMAIN][entry.entry_id]
    coordinator = data["coordinator"]
 
-   # WRONG - Never create separate coordinators for platforms
+   # WRONG - Never create separate coordinators inside platforms
    # coordinator = SeparateCoordinator(hass, client, account)
    ```
 
 2. **Token Sharing**:
    - Never create separate GraphQL clients in platform entities
-   - Always use `self.client._get_graphql_client()` for mutations
+   - Use the API client's endpoint-specific GraphQL client; platform entities must not create clients
    - Let the main API client handle all token management
 
 3. **Data Structure**:
@@ -82,6 +94,17 @@ Main Coordinator (DataUpdateCoordinator)
 
 #### Services
 
+The active service IDs are:
+
+- `refresh_intelligent_data`
+- `set_device_preferences`
+- `get_smart_meter_readings`
+- `export_smart_meter_csv`
+- `export_cost_report`
+- `submit_meter_readings`
+
+Schemas, inputs, response events, and user examples are maintained in [Actions and Services](docs/ACTIONS_AND_SERVICES.md).
+
 ##### set_device_preferences
 - **Current Service**: Uses new SmartFlexDeviceInterface API
 - **Parameters**: device_id, target_percentage (20-100%), target_time (04:00-17:00)
@@ -106,15 +129,15 @@ Main Coordinator (DataUpdateCoordinator)
    - Log technical details for debugging
 
 3. **API Rate Limiting**:
-   - Respect 90% of update interval before new API calls
-   - Throttling mechanism in coordinator
+   - Smart-meter range exports paginate monthly ranges and apply bounded delays/retries for API rate-limit responses.
+   - Coordinator polling intervals are configurable; avoid adding per-entity API requests.
 
 #### Testing & Validation
 
 ##### Critical Test Scenarios
 1. **Token Expiry Recovery**: Simulate expired tokens, verify auto-refresh
 2. **Boost Switch Availability**: Test with/without Smart Charge enabled
-3. **Service Calls**: Validate both services with various parameters
+3. **Service Calls**: Validate all active services, response modes, and parameter boundaries
 4. **Multi-Account Support**: Test with multiple Octopus accounts
 5. **Error Resilience**: Network issues, API errors, malformed responses
 
@@ -129,14 +152,16 @@ logger:
 
 #### Performance Considerations
 
-- **Update Interval**: 1 minute (configurable)
+- **Base polling**: 30 minutes by default; configurable from 1 to 60 minutes.
+- **Intelligent polling**: 3 minutes by default when the account supports it; configurable from 1 to 60 minutes.
 - **API Call Throttling**: Prevents excessive requests
 - **Cached Data Fallback**: Returns last known data on API failures
-- **Efficient GraphQL**: Single query fetches all account data
+- **GraphQL complexity**: The OEG account query is kept below the backend limit; agreement standing-charge fields are loaded through a separate lightweight query.
 
 #### Security Notes
 
-- **Token Storage**: Tokens stored in memory only, not persisted
+- **Authentication Tokens**: Shared Kraken/OE API tokens are held by the runtime token manager.
+- **Export Download Tokens**: File-scoped bearer tokens are stored in Home Assistant private storage. Their lifetime defaults to 24 hours and is configurable from 1 to 168 hours in integration options; changing it affects only newly issued links. Home Assistant's HTTP auth middleware does not accept the integration's custom `?token=` parameter, so the download view uses `requires_auth = False` and checks the token in constant time, its expiry, and the filename/path before serving the named export. Treat the URL as a credential and share it only with trusted recipients.
 - **Credential Handling**: Email/password from config entry, not logged
 - **GraphQL Endpoint**: Uses official Octopus Energy Kraken API
 - **HTTPS Only**: All API communication over TLS
@@ -169,7 +194,7 @@ logger:
 
 1. **Device Type Mapping**: Some devices may have unexpected `deviceType` values
 2. **Time Zone Handling**: API uses UTC, local conversion needed for UI
-3. **GraphQL Schema Evolution**: Monitor for field additions/deprecations
+3. **GraphQL Schema Evolution**: Monitor both endpoint schemas for field additions/deprecations; do not merge their distinct Query roots
 
 ## Future Considerations
 

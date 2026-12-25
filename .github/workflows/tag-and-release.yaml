@@ -7,12 +7,12 @@ on:
 
 jobs:
   tag-and-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -58,8 +58,8 @@ jobs:
         if: env.EXISTS == 'false'
         run: |
           awk -v version="$VERSION" '
-            index($0, "## Version " version) == 1 { found=1; print; next }
             found && /^## Version / { exit }
+            index($0, "## Version " version " (") == 1 { found=1; print; next }
             found { print }
           ' RELEASE_NOTES.md > curated_notes.md
 
@@ -87,7 +87,14 @@ jobs:
           fi
 
           printf "\n\n**Minimum HA Version**: %s\n" "${MIN_HA_VERSION}" >> release_body.md
-          printf "\n\n---\n\n## 💚 Support the Project\n\nIf you find this project valuable and would like to support its continued development, you can do so here:\nhttps://ko-fi.com/K3K71LPRM2\n\n## ⚡ New to Octopus Energy Germany?\n\nIf you are new to Octopus Energy Germany, you can use the following referral link to receive a **€100 bonus** upon sign-up:\nhttps://octopusenergy.de/empfehlungen?referralCode=free-cat-744\n\n## 🙏 Thank You\n\nThank you for your support, contributions, and feedback — it helps make this integration better for everyone.\n" >> release_body.md
+          printf "\n\n---\n\n## 💚 Support the Project\n\nIf you find this project valuable and would like to support its continued development, you can do so here:\n\n- [GitHub Sponsors](https://github.com/sponsors/thecem)\n- [Ko-fi](https://ko-fi.com/K3K71LPRM2)\n\n## ⚡ New to Octopus Energy Germany?\n\nIf you are new to Octopus Energy Germany, you can use the following referral link to receive a **€150 bonus** upon sign-up:\nhttps://octopusenergy.de/empfehlungen?referralCode=free-cat-744\n\n## 🙏 Thank You\n\nThank you for your support, contributions, and feedback — it helps make this integration better for everyone.\n" >> release_body.md
+
+      - name: Build integration release archive
+        if: env.EXISTS == 'false'
+        run: |
+          git archive --format=zip \
+            --output="${RUNNER_TEMP}/octopus_germany.zip" \
+            HEAD:custom_components/octopus_germany
 
       - name: Create GitHub Release
         if: env.EXISTS == 'false'
@@ -97,3 +104,5 @@ jobs:
           name: v${{ env.VERSION }}
           body_path: release_body.md
           prerelease: ${{ env.PRERELEASE }}
+          files: ${{ runner.temp }}/octopus_germany.zip
+          fail_on_unmatched_files: true

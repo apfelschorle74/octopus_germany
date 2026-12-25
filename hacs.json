@@ -1,7 +1,9 @@
 {
   "name": "Octopus Energy Germany",
-  "homeassistant": "2026.6.1",
+  "homeassistant": "2026.12.2",
   "hacs": "2.0.5",
   "render_readme": true,
+  "zip_release": true,
+  "filename": "octopus_germany.zip",
   "country": ["DE"]
 }
